@@ -589,6 +589,81 @@
     // chain must never be the object a page just edited.
     return clone(state);
   }
+
+  const HISTORY_CHANGE_LIMIT = 8;
+  function historyValue(value) {
+    if (value === undefined) return null;
+    let text;
+    try { text = typeof value === 'string' ? value : JSON.stringify(value) ?? String(value); }
+    catch { return null; }
+    return text.length > 360 ? text.slice(0, 360) + '…' : text;
+  }
+
+  function recordedParameterChanges(result, before) {
+    const nodesById = new Map(before.nodes.map(node => [nodeIdOf(node), node]));
+    const changed = (result.changed || []).filter(item => !jsonEqual(item.before, item.after));
+    return { source: 'write', total: changed.length, changes: changed.slice(0, HISTORY_CHANGE_LIMIT).map(item => {
+      const node = nodesById.get(item.nodeId);
+      return { nodeId: item.nodeId, nodeName: String(node?.title || node?.type || '').slice(0, 100),
+        widget: item.widget, before: historyValue(item.before), after: historyValue(item.after), verified: item.verified === true };
+    }) };
+  }
+
+  function compareHistoryStates(before, after, source) {
+    const changes = [];
+    let total = 0;
+    const add = (node, field, previous, next) => {
+      total++;
+      if (changes.length < HISTORY_CHANGE_LIMIT) changes.push({ nodeId: nodeIdOf(node),
+        nodeName: String(node.title || node.type || '').slice(0, 100), ...field, before: historyValue(previous), after: historyValue(next) });
+    };
+    const remaining = new Map(after.nodes.map(node => [nodeIdOf(node), node]));
+    for (const node of before.nodes) {
+      const next = remaining.get(nodeIdOf(node));
+      remaining.delete(nodeIdOf(node));
+      if (!next) { add(node, { operation: 'removed' }); continue; }
+      const a = node.widgets_values, b = next.widgets_values;
+      if (Array.isArray(a) || Array.isArray(b)) {
+        const previous = Array.isArray(a) ? a : [];
+        const current = Array.isArray(b) ? b : [];
+        for (let i = 0; i < Math.max(previous.length, current.length); i++) {
+          if (!jsonEqual(previous[i], current[i])) add(node, { slot: i + 1 }, previous[i], current[i]);
+        }
+      } else if (!jsonEqual(a, b) && a && b && typeof a === 'object' && typeof b === 'object') {
+        for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+          if (!jsonEqual(a[key], b[key])) add(node, { widget: key }, a[key], b[key]);
+        }
+      }
+      const previous = node.properties || {}, current = next.properties || {};
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+        if (!jsonEqual(previous[key], current[key])) add(node, { property: key }, previous[key], current[key]);
+      }
+    }
+    for (const node of remaining.values()) add(node, { operation: 'added' });
+    return { source, total, changes };
+  }
+
+  function editHistoryDetails(app, entries) {
+    const details = new Map();
+    if (!entries.some(entry => !entry.changeDetail)) return details;
+    let previous = null;
+    let previousEntry = null;
+    try {
+      // Rebuild each link once. Before-only legacy snapshots cannot attribute changes to the recorded command.
+      for (const entry of entries) {
+        const state = entry.workflow ?? (previous && entry.patch ? applyWorkflowPatch(previous, entry.patch) : null);
+        if (!Array.isArray(state?.nodes)) break;
+        if (previousEntry && !previousEntry.changeDetail) details.set(previousEntry.id, compareHistoryStates(previous, state, 'next'));
+        previous = state;
+        previousEntry = entry;
+      }
+      if (previousEntry && previousEntry === entries.at(-1) && !previousEntry.changeDetail) {
+        const current = readGraphOrNull(app);
+        if (Array.isArray(current?.nodes)) details.set(previousEntry.id, compareHistoryStates(previous, current, 'current'));
+      }
+    } catch { /* Keep checkpoints available even when a legacy comparison cannot be calculated. */ }
+    return details;
+  }
   // Whenever the head of a chain moves, the new head has to become a full anchor. The order is the
   // whole point: the successor can only be materialised while its parent is still in the list, so
   // anchoring happens before the drop, never after (after is unrecoverable by construction).
@@ -1445,6 +1520,10 @@
     const app = appOf(); const args = command.args || {};
     if (!allowAI) throw new Error('此面板已关闭 AI 操作');
     if (!graphReady(app)) throw new Error('ComfyUI 工作流尚未就绪');
+    if (['create_checkpoint', 'restore_edit', 'undo', 'redo'].includes(command.action)
+      && args.workflowPath !== undefined && args.workflowPath !== activeWorkflowOf(app).path) {
+      throw new Error('当前工作流已切换，请刷新改动历史再操作。');
+    }
     switch (command.action) {
       case 'save_workflow':
       case 'save_as_workflow': {
@@ -1594,8 +1673,10 @@
       }
       case 'list_edits': {
         const history = historyOf(app);
+        const details = args.includeChanges === true ? editHistoryDetails(app, history.undo) : null;
         return { workflowPath: activeWorkflowOf(app).path, checkpoints: [...history.undo].reverse().map(item => ({
           checkpointId: item.id, time: item.time, label: item.label,
+          ...(details ? { changeDetail: item.changeDetail ?? details.get(item.id) } : {}),
           nodes: item.nodes ?? (item.workflow?.nodes || []).length,
           // Which half of the chain this entry is: the anchor keeps the graph, the rest keep a patch.
           encoded: item.workflow ? 'full' : 'delta', chars: charCount(JSON.stringify(item))
@@ -1623,6 +1704,17 @@
             legacyPatchesDropped: history.legacyPatchesDropped,
             legacyNote: '这条链上有 ' + history.legacyPatchesDropped + ' 个撤销点由本插件旧版的增量编码写下，缺少 definitions 一类顶层字段，恢复它们会让画布无法序列化，因此已剔除；完整快照不受影响。想回到更早的状态请用 load_workflow 读磁盘文件。' } : {}) }
         ;
+      }
+      case 'create_checkpoint': {
+        const history = clone(historyOf(app));
+        const parent = history.undo.length ? workflowAt(history.undo, history.undo.length - 1) : null;
+        const entry = checkpoint(app, 'manual', parent);
+        history.undo.push(entry);
+        history.redo = [];
+        history.expectedHash = graphHash(app);
+        capHistory(history.undo, HISTORY_MAX, entry.id);
+        const saved = saveHistory(app, history);
+        return { created: true, checkpointId: entry.id, historyStore: historyNote(saved) };
       }
       case 'restore_edit': {
         const history = historyOf(app);
@@ -2012,7 +2104,8 @@
     // The new entry diffs against the state its predecessor describes, so a parameter write costs
     // the widgets it touched, not another copy of the graph.
     const parent = pending.undo.length ? workflowAt(pending.undo, pending.undo.length - 1) : null;
-    pending.undo.push(checkpoint(app, command.action, parent)); capHistory(pending.undo, HISTORY_MAX, command.args?.checkpointId); pending.redo = [];
+    const entry = checkpoint(app, command.action, parent);
+    pending.undo.push(entry); capHistory(pending.undo, HISTORY_MAX, command.args?.checkpointId); pending.redo = [];
     // The pre-write and post-write saves can both reclaim keys; the reply has to report the total,
     // or a write that pruned its way through looks like it reclaimed nothing.
     const reclaimed = [];
@@ -2023,6 +2116,7 @@
     let stored = keep(saveHistory(app, pending));
     try {
       const result = await executeAction(command);
+      if (command.action === 'update_nodes') entry.changeDetail = recordedParameterChanges(result, before);
       pending.expectedHash = graphHash(app); stored = keep(saveHistory(app, pending));
       const note = historyNote(merged(stored));
       return note && result && typeof result === 'object' ? { ...result, historyStore: note } : result;

@@ -14,6 +14,8 @@ Requires [dsh](https://github.com/deepseek-ai/deepseek-harness), pnpm, a local C
 | `0.5.13`–`0.5.18` | `0.2.0-rc.2`, `0.2.1-rc.2` |
 | `0.5.12` | `0.2.0-rc.2` |
 
+The current development source also supports DSH `0.2.2-rc.5`.
+
 Both `engines.dsh` and the DSH peer dependencies declare the verified host versions, supporting compatibility checks in both host releases. Other DSH versions need separate validation. If a host upgrade reports an incompatibility, update the plugin first.
 
 ```sh
@@ -98,6 +100,11 @@ Copy the plugin's `comfy-extension.js` to `dsh-comfyui-bridge/web/loader.js`, th
 Discuss your request on the left; edit nodes and watch previews on the right. Manual edits and AI actions operate on the current workflow.
 
 The plugin follows dsh's interface language and supports Chinese and English. Change the language in dsh's language settings. ComfyUI keeps its own language setting.
+
+Two panels can be opened below the canvas:
+
+- **Edit history** lists checkpoints and shows before and after values for node parameters. You can also save a checkpoint before manual edits. Restoring first captures the current canvas, so you can review the result before saving the workflow.
+- **Gallery** shows plugin-generated images with a retained task record in this conversation. Select an image to view its prompts and settings, download it or attach it to the chat draft. Removing an image from the gallery preserves the original ComfyUI file.
 
 ### 2. Check the connection URL
 

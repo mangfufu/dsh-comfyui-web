@@ -22,7 +22,7 @@ function text(tree, includeClosed = false) {
   return (tree.props?.children || []).map(item => text(item, includeClosed)).join(' ');
 }
 
-async function panel(installation, language = 'zh', launcher) {
+async function panel(installation, language = 'zh', launcher, host = {}) {
   let plugin, index = 0, nextTimer = 0, rendered;
   const hooks = [], effects = [], registrations = [], timers = new Map(), listeners = new Map();
   const frameWindow = { postMessage() {} };
@@ -60,12 +60,16 @@ async function panel(installation, language = 'zh', launcher) {
   const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
   vm.runInNewContext(source, {
     window: { __ModuleLoader__: { load({ factory }) { plugin = factory(() => React); } },
+      location: { origin: 'http://localhost:3080' },
       addEventListener(name, fn) { listeners.set(name, fn); }, removeEventListener(name) { listeners.delete(name); } },
-    crypto: { randomUUID: () => 'panel-client' }, URL, URLSearchParams, AbortController,
+    crypto: { randomUUID: () => 'panel-client' }, URL, URLSearchParams, AbortController, File,
     localStorage: { getItem: () => null, setItem() {} },
     setTimeout(fn, delay) { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
     clearTimeout: id => timers.delete(id), setInterval: () => ++nextTimer, clearInterval() {},
-    fetch: async (_path, options) => {
+    fetch: async (path, options) => {
+      if (path instanceof URL && path.pathname === '/dsh-comfyui/media') {
+        return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } });
+      }
       const body = options?.body ? JSON.parse(options.body) : {};
       if (body.op === 'setMcpEnabled') settings.mcp = { ...settings.mcp, enabled: body.enabled };
       if (body.op === 'launcherDetect') return { ok: true, json: async () => structuredClone(settings.launcher) };
@@ -73,18 +77,19 @@ async function panel(installation, language = 'zh', launcher) {
     }
   });
   plugin.apply({ locale, effect(fn) { fn(); }, sidebarRightTabs: { register() {} }, sidebarRight: { openTab() {} },
-    slots: { inject(_name, fn) { fn(); }, register(def, component) { registrations.push({ def, component }); } } });
-  const Body = registrations.find(row => row.def.name === 'sidebar.right.pane.tab').component;
+    slots: { inject(_name, fn) { fn(); }, register(def, component) { registrations.push({ def, component }); } }, ...host });
+  const body = registrations.find(row => row.def.name === 'sidebar.right.pane.tab');
+  const Body = body.component;
   function render() {
     index = 0;
-    rendered = Body({ sessionId: 'owner', useTabInfo: () => ({ tab: { visible: true } }) });
+    rendered = Body({ sessionId: 'owner', useTabInfo: () => ({ tab: { visible: true } }), ...body.def.inject() });
     const frame = find(rendered, element => element.type === 'iframe');
     if (frame) frame.props.ref.current = { contentWindow: frameWindow };
     for (const effect of effects.splice(0)) effect();
     return rendered;
   }
   render(); await flush(); render(); render();
-  return { render, get tree() { return rendered; }, get dictionaries() { return dictionaries; },
+  return { render, get tree() { return rendered; }, get dictionaries() { return dictionaries; }, ...body.def.inject(),
     renderLauncher() {
       const component = find(rendered, node => node.type?.name === 'LauncherControls');
       assert.ok(component);
@@ -105,6 +110,46 @@ async function panel(installation, language = 'zh', launcher) {
       data: { source: 'dsh-comfyui', clientId: 'panel-client', ready: true } }); render(); },
     close() { for (const hook of hooks) hook?.cleanup?.(); } };
 }
+
+test('the bottom drawers preserve the canvas and selected images enter only the owning draft', async t => {
+  const received = [];
+  const released = [];
+  let accept = true;
+  const binding = { ctx: {}, session: { getSnapshot: () => ({ subagent: null }) } };
+  const page = await panel({ status: 'installed' }, 'zh', undefined, {
+    sessions: { binding: id => id === 'owner' ? binding : undefined },
+    conversation: {
+      input: { for(ctx) { assert.equal(ctx, binding.ctx); return { addAttachments(ids) { received.push(...ids); return accept; } }; } },
+      createDrafts(id, [image], uploadImage) {
+        assert.equal(id, 'owner'); assert.equal(image.name, 'picture.png'); assert.equal(image.type, 'image/png');
+        assert.equal(uploadImage, true); return [{ id: 'draft-image' }];
+      },
+      releaseDraftAttachments(drafts) { released.push(...drafts); }
+    }
+  });
+  t.after(() => page.close());
+  const open = label => find(page.tree, node => node.type === 'button' && text(node) === label);
+  const canvas = () => find(page.tree, node => node.type === 'iframe');
+  const originalFrame = canvas();
+  open('图片库').props.onClick(); page.render();
+  assert.equal(open('图片库').props['aria-expanded'], true);
+  assert.equal(open('改动历史').props['aria-expanded'], false);
+  assert.equal(canvas().props.key, originalFrame.props.key);
+  assert.equal(canvas().props.src, originalFrame.props.src);
+  open('改动历史').props.onClick(); page.render();
+  assert.equal(open('图片库').props['aria-expanded'], false);
+  assert.equal(open('改动历史').props['aria-expanded'], true);
+  open('改动历史').props.onClick(); page.render();
+  assert.equal(open('改动历史').props['aria-expanded'], false);
+  const image = { filename: 'picture.png', url: '/dsh-comfyui/media?ticket=test' };
+  const signal = new AbortController().signal;
+  await page.attachGalleryImage('owner', image, signal);
+  assert.deepEqual(received, ['draft-image']); assert.deepEqual(released, []);
+  await assert.rejects(page.attachGalleryImage('different', image, signal), /无法接收/);
+  accept = false;
+  await assert.rejects(page.attachGalleryImage('owner', image, signal), /无法接收/);
+  assert.equal(released[0].id, 'draft-image');
+});
 
 test('missing extension has a useful timeout notice, clears after a valid manual installation handshake and resets on refresh', async t => {
   const page = await panel({ status: 'unconfigured', message: '请配置 customNodesDir 或 frontendExtensionsDir。' });

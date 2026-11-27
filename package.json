@@ -9,15 +9,15 @@
   "main": "./lib/index.js",
   "exports": { ".": "./lib/index.js", "./client": "./client.js", "./package.json": "./package.json" },
   "scripts": { "test": "node --test test/*.test.mjs" },
-  "engines": { "node": ">=22", "dsh": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.1" },
-  "peerDependencies": { "@deepseek-ai/dsh-mcp-client": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.1", "@deepseek-ai/dsh-tool-jobs": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.1" },
+  "engines": { "node": ">=22", "dsh": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.5" },
+  "peerDependencies": { "@deepseek-ai/dsh-mcp-client": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.5", "@deepseek-ai/dsh-tool-jobs": "0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.5" },
   "devDependencies": { "@deepseek-ai/dsh-jobs-local": "0.2.1-rc.2", "semver": "^7.7.2" },
-  "dshTarget": "0.2.2-rc.1",
+  "dshTarget": "0.2.2-rc.5",
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
       "platform": "web",
-      "inject": ["@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-sidebar-right", "@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-primitives", "@deepseek-ai/dsh-client-ui-tool", "@deepseek-ai/dsh-client-ui-chat", "@deepseek-ai/dsh-client-locale"]
+      "inject": ["@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-sidebar-right", "@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-api-session-controller", "@deepseek-ai/dsh-client-ui-primitives", "@deepseek-ai/dsh-client-ui-tool", "@deepseek-ai/dsh-client-ui-chat", "@deepseek-ai/dsh-client-locale"]
     }
   }
 }

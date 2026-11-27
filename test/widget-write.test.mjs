@@ -684,6 +684,31 @@ test('list_edits reports how much of the shared store its own snapshots hold', a
   assert.ok(edits.workflowHistoryChars > 0, 'the snapshots are counted, not assumed to be free');
 });
 
+test('edit details survive reload and distinguish recorded writes from comparisons of older snapshots', async () => {
+  const storage = fakeStorage();
+  const node = plainNode();
+  let command = await boot([node], { localStorage: storage });
+  const change = value => command('update_nodes', { changes: [{ nodeId: 1, widget: 'steps', value }] });
+  await change(22);
+  await change(24);
+  command = await boot([node], { localStorage: storage });
+  const entries = (await command('list_edits', { includeChanges: true })).checkpoints;
+  assert.equal(entries[0].changeDetail.source, 'write');
+  assert.deepEqual(entries[0].changeDetail.changes, [{ nodeId: '1', nodeName: 'KSampler', widget: 'steps', before: '22', after: '24', verified: true }]);
+  assert.equal((await command('list_edits')).checkpoints[0].changeDetail, undefined);
+  const key = Object.keys(storage.snapshot()).find(name => name.startsWith('dsh.comfyui.history.'));
+  const legacy = JSON.parse(storage.getItem(key));
+  for (const entry of legacy.undo) delete entry.changeDetail;
+  storage.setItem(key, JSON.stringify(legacy));
+  node.widgets[0].value = 25;
+  command = await boot([node], { localStorage: storage });
+  const old = (await command('list_edits', { includeChanges: true })).checkpoints;
+  assert.equal(old[1].changeDetail.source, 'next');
+  assert.deepEqual(old[1].changeDetail.changes, [{ nodeId: '1', nodeName: 'KSampler', slot: 1, before: '20', after: '22' }]);
+  assert.equal(old[0].changeDetail.source, 'current');
+  assert.equal(old[0].changeDetail.changes[0].after, '25');
+});
+
 test('the conflict backup the notice promises can be read back', async () => {
   // The notice tells the user 另一页版本已备份到浏览器. Until `list_edits` measured the slot, nothing
   // in the codebase ever read that key, so the sentence described a backup nobody could confirm
